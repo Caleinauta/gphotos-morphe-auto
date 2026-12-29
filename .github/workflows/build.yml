@@ -44,10 +44,16 @@ jobs:
         id: get_apk
         run: |
           VERSION=$(java -jar tools/morphe-cli.jar list-versions --patches=tools/patches.mpp -f com.google.android.apps.photos | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
-          if [ -z "$VERSION" ]; then VERSION="8.4.0.703609412"; fi
+          if [ -z "$VERSION" ]; then VERSION="8.3.0.1032258758"; fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Versión elegida: $VERSION"
-          ./tools/apkeep -a com.google.android.apps.photos@$VERSION -d apk-pure tools/
+          ./tools/apkeep -a com.google.android.apps.photos@$VERSION -d apk-pure -o 'acknowledge_dangers=true,arch=arm64-v8a' tools/
+          
+          # Si descarga un .xapk, extrae el apk base
+          if ls tools/*.xapk 1> /dev/null 2>&1; then
+            unzip -q tools/*.xapk -d tools/extracted/
+            mv tools/extracted/com.google.android.apps.photos.apk tools/base.apk
+          fi
 
       - name: Verificar si ya existe esta Release
         id: check_release
@@ -68,7 +74,7 @@ jobs:
           keytool -genkey -v -keystore tools/morphe.keystore -alias morphe -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass "$PASS" -keypass "$PASS" -dname "CN=MorpheAuto, OU=Android, O=Personal, L=AR, S=AR, C=AR"
           
-          APK_IN=$(find tools/ -name "*.apk" | head -n 1)
+          APK_IN=$(find tools/ -maxdepth 1 -name "*.apk" | head -n 1)
           java -jar tools/morphe-cli.jar patch \
             --patches tools/patches.mpp \
             --keystore tools/morphe.keystore \
