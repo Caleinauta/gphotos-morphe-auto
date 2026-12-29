@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-morphe-gphotos
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -54,7 +58,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION=$(java -jar tools/morphe-cli.jar list-versions --patches=tools/patches.mpp -f com.google.android.apps.photos | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
-          if [ -z "$VERSION" ]; then VERSION="8.3.0.1032258758"; fi
+          if [ -z "$VERSION" ]; then
+            echo "::error::No se pudo detectar una versión compatible con morphe-cli list-versions."
+            exit 1
+          fi
 
           TAG="v${VERSION}-p${{ steps.fetch_meta.outputs.patch_ver }}"
           echo "version=$VERSION" >> $GITHUB_OUTPUT
@@ -112,6 +119,16 @@ jobs:
             --keystore-entry-password "$PASS" \
             --out "GPhotos-Morphe-${TARGET_TAG}.apk" \
             "$APK_IN"
+
+          APK_OUT="GPhotos-Morphe-${TARGET_TAG}.apk"
+          if [ ! -s "$APK_OUT" ]; then
+            echo "::error::El APK de salida ${APK_OUT} no existe o está vacío."
+            exit 1
+          fi
+
+          echo "Tamaño del APK generado: $(du -h "$APK_OUT" | cut -f1)"
+          echo "Huella del certificado (firma):"
+          keytool -printcert -jarfile "$APK_OUT" | grep -E "Owner:|SHA256:" || true
 
       - name: Preparar notas de la Release
         if: steps.check_release.outputs.exists == 'false'
