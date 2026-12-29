@@ -22,49 +22,62 @@ jobs:
           java-version: '21'
 
       - name: Descargar Morphe CLI, Parches y apkeep
+        id: fetch_meta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p tools
-          
+
           # 1. Morphe CLI oficial
           gh release download --repo MorpheApp/morphe-cli --pattern "*.jar" --dir tools/
           mv tools/*.jar tools/morphe-cli.jar
-          
-          # 2. Parches de mjyoke1111/gphotos-ultimate
+
+          # 2. Parches de mjyoke1111/gphotos-ultimate + metadata (tag y changelog)
           gh release download --repo mjyoke1111/gphotos-ultimate --pattern "*.mpp" --dir tools/
           mv tools/*.mpp tools/patches.mpp
-          
+
+          PATCH_TAG=$(gh release view --repo mjyoke1111/gphotos-ultimate --json tagName -q '.tagName')
+          PATCH_VER="${PATCH_TAG#v}"
+          echo "patch_tag=$PATCH_TAG" >> $GITHUB_OUTPUT
+          echo "patch_ver=$PATCH_VER" >> $GITHUB_OUTPUT
+
+          gh release view --repo mjyoke1111/gphotos-ultimate --json body -q '.body' > tools/patches_changelog.md
+
           # 3. apkeep para descargar el APK limpio de APKPure
           gh release download --repo EFForg/apkeep --pattern "*x86_64-unknown-linux-gnu" --dir tools/
           mv tools/*apkeep* tools/apkeep
           chmod +x tools/apkeep
 
-      - name: Detectar versión compatible y descargar APK
-        id: get_apk
-        run: |
-          VERSION=$(java -jar tools/morphe-cli.jar list-versions --patches=tools/patches.mpp -f com.google.android.apps.photos | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
-          if [ -z "$VERSION" ]; then VERSION="8.3.0.1032258758"; fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Versión elegida: $VERSION"
-          ./tools/apkeep -a com.google.android.apps.photos@$VERSION -d apk-pure -o 'acknowledge_dangers=true,arch=arm64-v8a' tools/
-          
-          # Si descarga un .xapk, extrae el apk base
-          if ls tools/*.xapk 1> /dev/null 2>&1; then
-            unzip -q tools/*.xapk -d tools/extracted/
-            mv tools/extracted/com.google.android.apps.photos.apk tools/base.apk
-          fi
-
-      - name: Verificar si ya existe esta Release
+      - name: Detectar versión compatible y verificar Release
         id: check_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v${{ steps.get_apk.outputs.version }}"
+          VERSION=$(java -jar tools/morphe-cli.jar list-versions --patches=tools/patches.mpp -f com.google.android.apps.photos | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          if [ -z "$VERSION" ]; then VERSION="8.3.0.1032258758"; fi
+
+          TAG="v${VERSION}-p${{ steps.fetch_meta.outputs.patch_ver }}"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "Tag objetivo: $TAG"
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "exists=true" >> $GITHUB_OUTPUT
+            echo "La release $TAG ya existe. Se omite la compilación."
           else
             echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Descargar APK limpio
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          VERSION="${{ steps.check_release.outputs.version }}"
+          ./tools/apkeep -a com.google.android.apps.photos@$VERSION -d apk-pure -o 'acknowledge_dangers=true,arch=arm64-v8a' tools/
+
+          # Si descarga un .xapk, extrae el apk base
+          if ls tools/*.xapk 1> /dev/null 2>&1; then
+            unzip -q tools/*.xapk -d tools/extracted/
+            mv tools/extracted/com.google.android.apps.photos.apk tools/base.apk
           fi
 
       - name: Parchear y firmar APK con clave persistente
@@ -73,7 +86,7 @@ jobs:
           PASS=$(echo -n "${{ github.repository_owner }}-morphe-key" | sha256sum | cut -c1-16)
           keytool -genkey -v -keystore tools/morphe.keystore -alias morphe -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass "$PASS" -keypass "$PASS" -dname "CN=MorpheAuto, OU=Android, O=Personal, L=AR, S=AR, C=AR"
-          
+
           APK_IN=$(find tools/ -maxdepth 1 -name "*.apk" | head -n 1)
           java -jar tools/morphe-cli.jar patch \
             --patches tools/patches.mpp \
@@ -81,15 +94,38 @@ jobs:
             --keystore-password "$PASS" \
             --keystore-entry-alias morphe \
             --keystore-entry-password "$PASS" \
-            --out "GPhotos-Morphe-v${{ steps.get_apk.outputs.version }}.apk" \
+            --out "GPhotos-Morphe-${{ steps.check_release.outputs.tag }}.apk" \
             "$APK_IN"
+
+      - name: Preparar notas de la Release
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          cat << 'EOF' > tools/release_notes.md
+          **Google Photos:** `v${{ steps.check_release.outputs.version }}`
+          **Parches (`gphotos-ultimate`):** `${{ steps.fetch_meta.outputs.patch_tag }}`
+
+          ---
+
+          ### Novedades de los parches
+          EOF
+
+          # Reemplazar variables en el encabezado (heredoc literal evita romper el markdown)
+          sed -i "s|\${{ steps.check_release.outputs.version }}|${{ steps.check_release.outputs.version }}|g" tools/release_notes.md
+          sed -i "s|\${{ steps.fetch_meta.outputs.patch_tag }}|${{ steps.fetch_meta.outputs.patch_tag }}|g" tools/release_notes.md
+
+          if [ -s tools/patches_changelog.md ]; then
+            cat tools/patches_changelog.md >> tools/release_notes.md
+          else
+            echo "Sin notas adicionales en la release de gphotos-ultimate." >> tools/release_notes.md
+          fi
 
       - name: Publicar APK en GitHub Releases
         if: steps.check_release.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v${{ steps.get_apk.outputs.version }}"
-          name: "Google Photos Morphe v${{ steps.get_apk.outputs.version }}"
-          files: "GPhotos-Morphe-v${{ steps.get_apk.outputs.version }}.apk"
+          tag_name: "${{ steps.check_release.outputs.tag }}"
+          name: "Google Photos Morphe v${{ steps.check_release.outputs.version }} (Parches ${{ steps.fetch_meta.outputs.patch_tag }})"
+          body_path: "tools/release_notes.md"
+          files: "GPhotos-Morphe-${{ steps.check_release.outputs.tag }}.apk"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
