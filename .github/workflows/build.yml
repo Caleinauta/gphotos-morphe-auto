@@ -82,42 +82,56 @@ jobs:
 
       - name: Parchear y firmar APK con clave persistente
         if: steps.check_release.outputs.exists == 'false'
+        env:
+          MORPHE_KEYSTORE_B64: ${{ secrets.MORPHE_KEYSTORE_B64 }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          TARGET_TAG: ${{ steps.check_release.outputs.tag }}
         run: |
-          PASS=$(echo -n "${{ github.repository_owner }}-morphe-key" | sha256sum | cut -c1-16)
-          keytool -genkey -v -keystore tools/morphe.keystore -alias morphe -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass "$PASS" -keypass "$PASS" -dname "CN=MorpheAuto, OU=Android, O=Personal, L=AR, S=AR, C=AR"
+          if [ -z "$MORPHE_KEYSTORE_B64" ]; then
+            echo "::error::Falta el secret MORPHE_KEYSTORE_B64. Configuralo en GitHub Secrets antes de compilar."
+            exit 1
+          fi
+
+          PASS=$(echo -n "${REPO_OWNER}-morphe-key" | sha256sum | cut -c1-16)
+          printf '%s' "$MORPHE_KEYSTORE_B64" | base64 -d > tools/morphe.keystore
+
+          # Verificar que el keystore reconstruido sea válido y contenga el alias esperado
+          keytool -list -keystore tools/morphe.keystore -alias morphe -storepass "$PASS" > /dev/null
 
           APK_IN=$(find tools/ -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_IN" ]; then
+            echo "::error::No se encontró ningún APK en tools/ para parchear."
+            exit 1
+          fi
+
           java -jar tools/morphe-cli.jar patch \
             --patches tools/patches.mpp \
             --keystore tools/morphe.keystore \
             --keystore-password "$PASS" \
             --keystore-entry-alias morphe \
             --keystore-entry-password "$PASS" \
-            --out "GPhotos-Morphe-${{ steps.check_release.outputs.tag }}.apk" \
+            --out "GPhotos-Morphe-${TARGET_TAG}.apk" \
             "$APK_IN"
 
       - name: Preparar notas de la Release
         if: steps.check_release.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.check_release.outputs.version }}
+          PATCH_TAG: ${{ steps.fetch_meta.outputs.patch_tag }}
         run: |
-          cat << 'EOF' > tools/release_notes.md
-          **Google Photos:** `v${{ steps.check_release.outputs.version }}`
-          **Parches (`gphotos-ultimate`):** `${{ steps.fetch_meta.outputs.patch_tag }}`
-
-          ---
-
-          ### Novedades de los parches
-          EOF
-
-          # Reemplazar variables en el encabezado (heredoc literal evita romper el markdown)
-          sed -i "s|\${{ steps.check_release.outputs.version }}|${{ steps.check_release.outputs.version }}|g" tools/release_notes.md
-          sed -i "s|\${{ steps.fetch_meta.outputs.patch_tag }}|${{ steps.fetch_meta.outputs.patch_tag }}|g" tools/release_notes.md
-
-          if [ -s tools/patches_changelog.md ]; then
-            cat tools/patches_changelog.md >> tools/release_notes.md
-          else
-            echo "Sin notas adicionales en la release de gphotos-ultimate." >> tools/release_notes.md
-          fi
+          {
+            echo "**Google Photos:** \`v${VERSION}\`"
+            echo "**Parches (\`gphotos-ultimate\`):** \`${PATCH_TAG}\`"
+            echo ""
+            echo "---"
+            echo ""
+            echo "### Novedades de los parches"
+            if [ -s tools/patches_changelog.md ]; then
+              cat tools/patches_changelog.md
+            else
+              echo "Sin notas adicionales en la release de gphotos-ultimate."
+            fi
+          } > tools/release_notes.md
 
       - name: Publicar APK en GitHub Releases
         if: steps.check_release.outputs.exists == 'false'
