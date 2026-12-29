@@ -1,0 +1,89 @@
+name: Build Morphe Google Photos
+
+on:
+  schedule:
+    - cron: '0 */8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Descargar Morphe CLI, Parches y apkeep
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p tools
+          
+          # 1. Morphe CLI oficial
+          gh release download --repo MorpheApp/morphe-cli --pattern "*.jar" --dir tools/
+          mv tools/*.jar tools/morphe-cli.jar
+          
+          # 2. Parches de mjyoke1111/gphotos-ultimate
+          gh release download --repo mjyoke1111/gphotos-ultimate --pattern "*.mpp" --dir tools/
+          mv tools/*.mpp tools/patches.mpp
+          
+          # 3. apkeep para descargar el APK limpio de APKMirror
+          gh release download --repo EFForg/apkeep --pattern "*x86_64-unknown-linux-gnu" --dir tools/
+          mv tools/*apkeep* tools/apkeep
+          chmod +x tools/apkeep
+
+      - name: Detectar versión compatible y descargar APK
+        id: get_apk
+        run: |
+          VERSION=$(java -jar tools/morphe-cli.jar list-versions tools/patches.mpp -f com.google.android.apps.photos | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          if [ -z "$VERSION" ]; then VERSION="8.4.0.703609412"; fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Versión elegida: $VERSION"
+          ./tools/apkeep -a com.google.android.apps.photos@$VERSION -d apk-mirror tools/
+
+      - name: Verificar si ya existe esta Release
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.get_apk.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Parchear y firmar APK con clave persistente
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          PASS=$(echo -n "${{ github.repository_owner }}-morphe-key" | sha256sum | cut -c1-16)
+          keytool -genkey -v -keystore tools/morphe.keystore -alias morphe -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" -dname "CN=MorpheAuto, OU=Android, O=Personal, L=AR, S=AR, C=AR"
+          
+          APK_IN=$(find tools/ -name "*.apk" | head -n 1)
+          java -jar tools/morphe-cli.jar patch \
+            --patches tools/patches.mpp \
+            --keystore tools/morphe.keystore \
+            --keystore-password "$PASS" \
+            --keystore-entry-alias morphe \
+            --keystore-entry-password "$PASS" \
+            --out "GPhotos-Morphe-v${{ steps.get_apk.outputs.version }}.apk" \
+            "$APK_IN"
+
+      - name: Publicar APK en GitHub Releases
+        if: steps.check_release.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v${{ steps.get_apk.outputs.version }}"
+          name: "Google Photos Morphe v${{ steps.get_apk.outputs.version }}"
+          files: "GPhotos-Morphe-v${{ steps.get_apk.outputs.version }}.apk"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
