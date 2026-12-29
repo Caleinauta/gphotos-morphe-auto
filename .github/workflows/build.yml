@@ -35,7 +35,7 @@ jobs:
           gh release download --repo mjyoke1111/gphotos-ultimate --pattern "*.mpp" --dir tools/
           mv tools/*.mpp tools/patches.mpp
           
-          # 3. apkeep para descargar el APK limpio de APKMirror
+          # 3. apkeep para descargar el APK limpio de APKPure
           gh release download --repo EFForg/apkeep --pattern "*x86_64-unknown-linux-gnu" --dir tools/
           mv tools/*apkeep* tools/apkeep
           chmod +x tools/apkeep
@@ -43,11 +43,11 @@ jobs:
       - name: Detectar versión compatible y descargar APK
         id: get_apk
         run: |
-          VERSION=$(java -jar tools/morphe-cli.jar list-versions tools/patches.mpp -f com.google.android.apps.photos | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          VERSION=$(java -jar tools/morphe-cli.jar list-versions --patches=tools/patches.mpp -f com.google.android.apps.photos | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
           if [ -z "$VERSION" ]; then VERSION="8.4.0.703609412"; fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Versión elegida: $VERSION"
-          ./tools/apkeep -a com.google.android.apps.photos@$VERSION -d apk-mirror tools/
+          ./tools/apkeep -a com.google.android.apps.photos@$VERSION -d apk-pure tools/
 
       - name: Verificar si ya existe esta Release
         id: check_release
